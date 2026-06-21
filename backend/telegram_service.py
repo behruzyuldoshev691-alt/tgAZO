@@ -18,6 +18,7 @@ from telethon.errors import (
     UserNotMutualContactError,
     UserPrivacyRestrictedError,
 )
+from telethon.sessions import StringSession
 from telethon.tl.types import (
     Channel,
     Chat,
@@ -26,25 +27,30 @@ from telethon.tl.types import (
 
 from config import settings
 
+# Title used for the private channel where the login session is backed up.
+SESSION_CHANNEL_TITLE = "TGazo • Session 🔐"
+
 
 def _sanitize(phone: str) -> str:
-    """Turn a phone number into a safe session file name."""
+    """Turn a phone number into a safe key for the pending-login map."""
     return re.sub(r"[^0-9]", "", phone)
 
 
 # ---------------------------------------------------------------------------
 # Client registry
 # ---------------------------------------------------------------------------
-# Clients that are mid-login (keyed by sanitized phone) and fully authorised
-# clients (keyed by session_id == sanitized phone).
+# Clients mid-login keyed by sanitized phone, and authorised clients keyed by
+# their StringSession value. Sessions are NOT stored on disk: the session
+# string is returned to the client and also backed up in a private channel,
+# so the backend stays stateless and survives restarts / ephemeral hosting.
 _pending: dict[str, TelegramClient] = {}
 _clients: dict[str, TelegramClient] = {}
 
 
-async def _new_client(name: str) -> TelegramClient:
+async def _new_client(session_str: str = "") -> TelegramClient:
     settings.validate()
     client = TelegramClient(
-        str(settings.SESSIONS_DIR / name),
+        StringSession(session_str),
         settings.API_ID,
         settings.API_HASH,
     )
@@ -57,23 +63,26 @@ def get_client(session_id: str) -> Optional[TelegramClient]:
 
 
 async def ensure_client(session_id: str) -> Optional[TelegramClient]:
-    """Return a connected, authorised client.
+    """Return a connected, authorised client for the given session string.
 
-    Restores the client from its on-disk session file when it is missing from
-    memory (e.g. after the server reloaded during development), so an already
-    logged-in user is not dropped.
+    Rebuilds the client from the StringSession on demand, so a logged-in user
+    is never dropped after a server restart (no disk state required).
     """
+    if not session_id:
+        return None
+
     client = _clients.get(session_id)
     if client is not None:
         if not client.is_connected():
             await client.connect()
         return client
 
-    session_path = settings.SESSIONS_DIR / f"{session_id}.session"
-    if not session_path.exists():
+    try:
+        client = await _new_client(session_id)
+    except ValueError:
+        # Malformed session string.
         return None
 
-    client = await _new_client(session_id)
     if await client.is_user_authorized():
         _clients[session_id] = client
         return client
@@ -82,17 +91,61 @@ async def ensure_client(session_id: str) -> Optional[TelegramClient]:
     return None
 
 
+async def _save_session_to_channel(client: TelegramClient, session_str: str) -> dict[str, Any]:
+    """Create (or reuse) a private channel and store the session string in it."""
+    target = None
+    async for dialog in client.iter_dialogs():
+        if dialog.is_channel and dialog.name == SESSION_CHANNEL_TITLE:
+            target = dialog.entity
+            break
+
+    if target is None:
+        result = await client(
+            functions.channels.CreateChannelRequest(
+                title=SESSION_CHANNEL_TITLE,
+                about="TGazo ilovasi sessiyasi shu yerda saqlanadi. "
+                "Bu kanalni o'chirmang va sessiyani hech kimga bermang.",
+                megagroup=False,
+            )
+        )
+        target = result.chats[0]
+
+    await client.send_message(
+        target,
+        "🔐 <b>TGazo session string</b>\n\n"
+        "Bu maxfiy ma'lumot — hech kimga bermang.\n\n"
+        f"<code>{session_str}</code>",
+        parse_mode="html",
+    )
+    return {"title": SESSION_CHANNEL_TITLE}
+
+
+async def _finish_login(name: str, client: TelegramClient) -> dict[str, Any]:
+    """Persist a freshly authorised client and back up its session."""
+    session_str = client.session.save()
+    _clients[session_str] = client
+    _pending.pop(name, None)
+
+    channel = None
+    try:
+        channel = await _save_session_to_channel(client, session_str)
+    except Exception:  # noqa: BLE001 - backup is best-effort, never block login
+        channel = None
+
+    return {
+        "success": True,
+        "needs_2fa": False,
+        "session_id": session_str,
+        "channel": channel,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Authentication flow
 # ---------------------------------------------------------------------------
 async def send_code(phone: str) -> dict[str, Any]:
     name = _sanitize(phone)
-    client = await _new_client(name)
-    if await client.is_user_authorized():
-        # Already logged in from a previous session.
-        _clients[name] = client
-        return {"already_authorized": True, "session_id": name}
-
+    client = await _new_client("")
     sent = await client.send_code_request(phone)
     _pending[name] = client
     return {
@@ -112,9 +165,7 @@ async def verify_code(phone: str, code: str, phone_code_hash: str) -> dict[str, 
     except SessionPasswordNeededError:
         return {"success": False, "needs_2fa": True}
 
-    _clients[name] = client
-    _pending.pop(name, None)
-    return {"success": True, "needs_2fa": False, "session_id": name}
+    return await _finish_login(name, client)
 
 
 async def verify_2fa(phone: str, password: str) -> dict[str, Any]:
@@ -124,15 +175,18 @@ async def verify_2fa(phone: str, password: str) -> dict[str, Any]:
         raise RuntimeError("No pending login for this phone. Request a code first.")
 
     await client.sign_in(password=password)
-    _clients[name] = client
-    _pending.pop(name, None)
-    return {"success": True, "session_id": name}
+    return await _finish_login(name, client)
 
 
 async def logout(session_id: str) -> dict[str, Any]:
     client = _clients.pop(session_id, None)
+    if client is None:
+        client = await ensure_client(session_id)
     if client is not None:
-        await client.log_out()
+        try:
+            await client.log_out()
+        except Exception:  # noqa: BLE001
+            pass
     return {"success": True}
 
 

@@ -5,7 +5,7 @@
   "description": "Telegram a'zo ko'chirish tizimi — backend + frontend",
   "scripts": {
     "dev": "concurrently -n backend,frontend -c magenta,cyan \"npm:dev:backend\" \"npm:dev:frontend\"",
-    "dev:backend": "backend\\.venv\\Scripts\\python.exe -m uvicorn main:app --reload --reload-dir backend --reload-exclude \"sessions/*\" --port 8000 --app-dir backend",
+    "dev:backend": "backend\\.venv\\Scripts\\python.exe -m uvicorn main:app --port 8000 --app-dir backend",
     "dev:frontend": "npm --prefix frontend run dev",
     "setup": "npm run setup:backend && npm run setup:frontend",
     "setup:backend": "python -m venv backend/.venv && backend\\.venv\\Scripts\\python.exe -m pip install -r backend/requirements.txt",

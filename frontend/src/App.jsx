@@ -36,6 +36,15 @@ export default function App() {
       const res = await api.getChats(sid);
       setChats(res.chats || []);
     } catch (e) {
+      // An invalid/expired session means we must log in again.
+      if (/auth|session|not authenticated/i.test(e.message)) {
+        localStorage.removeItem("tg_session");
+        setSessionId(null);
+        setStep(STEP.LOGIN);
+        setError("Sessiya tugagan yoki yaroqsiz. Iltimos, qaytadan kiring.");
+        setLoadingChats(false);
+        return;
+      }
       setError(e.message);
     } finally {
       setLoadingChats(false);

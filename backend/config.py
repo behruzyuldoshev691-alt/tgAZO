@@ -14,13 +14,15 @@ class Settings:
     API_ID: int = int(os.getenv("API_ID", "0"))
     API_HASH: str = os.getenv("API_HASH", "")
 
-    # Folder where Telethon stores per-user session files
+    # Folder kept for backwards compatibility; sessions are no longer stored on
+    # disk (StringSession is used instead), so this is unused at runtime.
     SESSIONS_DIR: Path = BASE_DIR / "sessions"
 
-    # CORS: comma separated list of allowed frontend origins
-    CORS_ORIGINS: list[str] = os.getenv(
-        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(",")
+    # CORS: comma separated list of allowed frontend origins, or "*" for any.
+    # No cookies/credentials are used, so "*" is safe here.
+    CORS_ORIGINS: list[str] = [
+        o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()
+    ]
 
     # Default safety values for the transfer engine
     DEFAULT_DELAY: int = int(os.getenv("DEFAULT_DELAY", "30"))  # seconds between adds

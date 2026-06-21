@@ -1,7 +1,11 @@
 // Thin wrapper around the backend REST + WebSocket API.
 
+// In production set VITE_API_BASE to the backend URL (e.g. https://tgazo-api.onrender.com).
+// Left empty in development so Vite's dev proxy handles /api and /ws.
+const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+
 async function request(path, options = {}) {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
@@ -57,8 +61,15 @@ export const api = {
 };
 
 export function openTransferSocket(onMessage) {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/transfer`);
+  let wsUrl;
+  if (API_BASE) {
+    // Convert http(s) base into a ws(s) URL.
+    wsUrl = `${API_BASE.replace(/^http/, "ws")}/ws/transfer`;
+  } else {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    wsUrl = `${proto}://${location.host}/ws/transfer`;
+  }
+  const ws = new WebSocket(wsUrl);
   ws.onmessage = (ev) => {
     try {
       const data = JSON.parse(ev.data);
